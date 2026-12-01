@@ -1,0 +1,1109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Cache Memory Mapping & Performance Analysis</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Syne:wght@400;600;700;800&display=swap" rel="stylesheet"/>
+<style>
+  :root {
+    --bg: #0a0b0f;
+    --bg2: #111318;
+    --bg3: #171921;
+    --border: #1e2130;
+    --border2: #252840;
+    --accent: #4f6ef7;
+    --accent2: #7c3aed;
+    --teal: #0ea5e9;
+    --green: #10b981;
+    --amber: #f59e0b;
+    --red: #ef4444;
+    --coral: #ff6b6b;
+    --text: #e8eaf0;
+    --text2: #8b90a8;
+    --text3: #555b72;
+    --mono: 'JetBrains Mono', monospace;
+    --display: 'Syne', sans-serif;
+    --radius: 10px;
+    --glow-accent: 0 0 24px rgba(79,110,247,0.2);
+    --glow-green: 0 0 24px rgba(16,185,129,0.2);
+    --glow-red: 0 0 24px rgba(239,68,68,0.2);
+  }
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 13px;
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+  /* Noise overlay */
+  body::before {
+    content: '';
+    position: fixed; inset: 0;
+    background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.03'/%3E%3C/svg%3E");
+    pointer-events: none; z-index: 0; opacity: 0.4;
+  }
+
+  /* ─── LAYOUT ─── */
+  .wrapper { position: relative; z-index: 1; max-width: 1440px; margin: 0 auto; padding: 24px; }
+
+  header {
+    display: flex; align-items: flex-end; gap: 20px;
+    border-bottom: 1px solid var(--border2);
+    padding-bottom: 20px; margin-bottom: 28px;
+  }
+  .header-badge {
+    background: linear-gradient(135deg, var(--accent), var(--accent2));
+    color: #fff; font-family: var(--display); font-size: 10px;
+    font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase;
+    padding: 4px 10px; border-radius: 4px;
+  }
+  h1 {
+    font-family: var(--display); font-size: 26px; font-weight: 800;
+    letter-spacing: -0.02em; line-height: 1;
+  }
+  h1 span { color: var(--accent); }
+  .header-sub { font-family: var(--mono); font-size: 11px; color: var(--text2); margin-left: auto; }
+
+  /* ─── GRID ─── */
+  .grid-main { display: grid; grid-template-columns: 340px 1fr; gap: 18px; align-items: start; }
+  .grid-right { display: grid; gap: 18px; }
+
+  /* ─── PANEL ─── */
+  .panel {
+    background: var(--bg2); border: 1px solid var(--border);
+    border-radius: var(--radius); overflow: hidden;
+    transition: border-color 0.2s;
+  }
+  .panel:hover { border-color: var(--border2); }
+  .panel-head {
+    display: flex; align-items: center; gap: 10px;
+    padding: 12px 16px; border-bottom: 1px solid var(--border);
+    background: var(--bg3);
+  }
+  .panel-head .dot { width: 6px; height: 6px; border-radius: 50%; }
+  .dot-accent { background: var(--accent); }
+  .dot-green { background: var(--green); }
+  .dot-amber { background: var(--amber); }
+  .dot-teal { background: var(--teal); }
+  .dot-red { background: var(--red); }
+  .panel-title { font-family: var(--display); font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text2); }
+  .panel-body { padding: 16px; }
+
+  /* ─── CONTROLS ─── */
+  .ctrl-group { margin-bottom: 18px; }
+  .ctrl-label { font-size: 10px; color: var(--text3); text-transform: uppercase; letter-spacing: 0.1em; margin-bottom: 8px; }
+  .ctrl-val { font-size: 11px; color: var(--accent); float: right; }
+
+  .seg-btns { display: flex; gap: 4px; flex-wrap: wrap; }
+  .seg-btn {
+    flex: 1; padding: 7px 6px; background: var(--bg3); border: 1px solid var(--border);
+    color: var(--text2); font-family: var(--mono); font-size: 11px; cursor: pointer;
+    border-radius: 6px; transition: all 0.15s; white-space: nowrap; text-align: center;
+  }
+  .seg-btn:hover { background: var(--border); color: var(--text); }
+  .seg-btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+  input[type=range] {
+    width: 100%; height: 4px; background: var(--border2); border-radius: 2px;
+    outline: none; -webkit-appearance: none; appearance: none; cursor: pointer;
+  }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%;
+    background: var(--accent); border: 2px solid var(--bg);
+    box-shadow: 0 0 8px rgba(79,110,247,0.5);
+  }
+
+  /* ─── METRICS ─── */
+  .metrics-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  .metric-card {
+    background: var(--bg3); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 14px 16px; text-align: center;
+    transition: all 0.3s;
+  }
+  .metric-card.hit { border-color: rgba(16,185,129,0.4); box-shadow: var(--glow-green); }
+  .metric-card.miss { border-color: rgba(239,68,68,0.4); box-shadow: var(--glow-red); }
+  .metric-val { font-family: var(--display); font-size: 28px; font-weight: 800; line-height: 1; }
+  .metric-val.green { color: var(--green); }
+  .metric-val.red { color: var(--red); }
+  .metric-val.teal { color: var(--teal); }
+  .metric-val.amber { color: var(--amber); }
+  .metric-lbl { font-size: 10px; color: var(--text3); text-transform: uppercase; letter-spacing: 0.1em; margin-top: 5px; }
+
+  /* ─── CACHE GRID ─── */
+  .cache-grid-scroll { overflow-x: auto; }
+  .cache-table { border-collapse: collapse; width: 100%; }
+  .cache-table th {
+    font-size: 9px; color: var(--text3); text-transform: uppercase; letter-spacing: 0.1em;
+    padding: 6px 8px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap;
+  }
+  .cache-table td {
+    padding: 5px 8px; border-bottom: 1px solid rgba(30,33,48,0.6);
+    font-size: 11px; white-space: nowrap; transition: background 0.3s;
+  }
+  .cache-table tr.valid-row:hover td { background: rgba(79,110,247,0.06); }
+  .set-idx { color: var(--text3); font-size: 10px; }
+  .valid-bit { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
+  .valid-yes { background: var(--green); box-shadow: 0 0 6px rgba(16,185,129,0.5); }
+  .valid-no  { background: var(--border2); }
+  .tag-val { color: var(--accent); font-family: var(--mono); }
+  .data-val { color: var(--text2); font-family: var(--mono); font-size: 10px; }
+  .dirty-bit { color: var(--amber); font-size: 10px; }
+  .clean-bit { color: var(--text3); font-size: 10px; }
+
+  .flash-hit { animation: flashHit 0.5s ease-out; }
+  .flash-miss { animation: flashMiss 0.5s ease-out; }
+  @keyframes flashHit  { 0%{background:rgba(16,185,129,0.3)} 100%{background:transparent} }
+  @keyframes flashMiss { 0%{background:rgba(239,68,68,0.25)} 100%{background:transparent} }
+
+  /* ─── ADDRESS BREAKDOWN ─── */
+  .addr-box {
+    display: flex; align-items: stretch; border: 1px solid var(--border2);
+    border-radius: 8px; overflow: hidden; margin-bottom: 12px;
+  }
+  .addr-field {
+    flex: var(--w, 1); display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    padding: 10px 8px; position: relative;
+    border-right: 1px solid var(--border2);
+    min-width: 0;
+  }
+  .addr-field:last-child { border-right: none; }
+  .addr-field.tag-f  { background: rgba(79,110,247,0.1); }
+  .addr-field.index-f { background: rgba(14,165,233,0.1); }
+  .addr-field.offset-f { background: rgba(16,185,129,0.1); }
+  .addr-field .af-label { font-size: 9px; color: var(--text3); text-transform: uppercase; letter-spacing: 0.08em; }
+  .addr-field .af-val { font-family: var(--mono); font-size: 12px; font-weight: 600; margin-top: 3px; letter-spacing: 0.05em; }
+  .addr-field .af-bits { font-size: 9px; color: var(--text3); }
+  .tag-f .af-val   { color: var(--accent); }
+  .index-f .af-val { color: var(--teal); }
+  .offset-f .af-val { color: var(--green); }
+
+  .addr-hex {
+    display: flex; align-items: center; gap: 8px;
+    background: var(--bg3); border: 1px solid var(--border); border-radius: 6px;
+    padding: 8px 12px; margin-bottom: 10px;
+  }
+  .addr-hex label { font-size: 10px; color: var(--text3); text-transform: uppercase; letter-spacing: 0.1em; }
+  .addr-hex .hex-val { font-family: var(--mono); font-size: 14px; color: var(--text); letter-spacing: 0.05em; }
+  .addr-hex .result-badge {
+    margin-left: auto; font-size: 10px; font-weight: 700; padding: 3px 10px; border-radius: 4px;
+    text-transform: uppercase; letter-spacing: 0.1em;
+  }
+  .badge-hit  { background: rgba(16,185,129,0.15); color: var(--green); border: 1px solid rgba(16,185,129,0.3); }
+  .badge-miss { background: rgba(239,68,68,0.15);  color: var(--red);   border: 1px solid rgba(239,68,68,0.3); }
+
+  /* ─── ACCESS LOG ─── */
+  .log-container { max-height: 210px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--border2) transparent; }
+  .log-row {
+    display: flex; align-items: center; gap: 10px;
+    padding: 6px 0; border-bottom: 1px solid rgba(30,33,48,0.5);
+    animation: slideIn 0.25s ease-out;
+  }
+  @keyframes slideIn { from{opacity:0;transform:translateX(-8px)} to{opacity:1;transform:translateX(0)} }
+  .log-row .lr-idx { color: var(--text3); font-size: 10px; min-width: 28px; }
+  .log-row .lr-addr { color: var(--accent); font-size: 11px; min-width: 80px; }
+  .log-row .lr-tag  { color: var(--teal); font-size: 10px; min-width: 60px; }
+  .log-row .lr-set  { color: var(--text2); font-size: 10px; min-width: 40px; }
+  .log-row .lr-res  { font-size: 10px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+  .lr-hit  { color: var(--green); }
+  .lr-miss { color: var(--red); }
+  .log-header { display: flex; align-items: center; gap: 10px; padding: 0 0 6px; border-bottom: 1px solid var(--border2); }
+  .log-header span { font-size: 9px; color: var(--text3); text-transform: uppercase; letter-spacing: 0.1em; }
+
+  /* ─── CHART ─── */
+  .chart-wrap { position: relative; height: 160px; }
+  canvas { width: 100% !important; }
+
+  /* ─── MINI MAP ─── */
+  .minimap { display: grid; gap: 2px; }
+  .mmap-cell {
+    height: 14px; border-radius: 2px;
+    background: var(--bg3); border: 1px solid var(--border);
+    transition: all 0.3s; position: relative; overflow: hidden;
+  }
+  .mmap-cell.valid { background: rgba(79,110,247,0.25); border-color: rgba(79,110,247,0.4); }
+  .mmap-cell.dirty { background: rgba(245,158,11,0.25); border-color: rgba(245,158,11,0.4); }
+  .mmap-cell.recent { background: rgba(16,185,129,0.4); border-color: rgba(16,185,129,0.6); box-shadow: 0 0 6px rgba(16,185,129,0.3); }
+  .mmap-cell.evicted { background: rgba(239,68,68,0.25); border-color: rgba(239,68,68,0.3); }
+
+  /* ─── BUTTONS ─── */
+  .btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 9px 16px; border-radius: 7px; font-family: var(--mono); font-size: 12px;
+    cursor: pointer; transition: all 0.15s; border: 1px solid;
+  }
+  .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn-primary:hover { background: #6b86f8; box-shadow: 0 0 16px rgba(79,110,247,0.4); }
+  .btn-ghost { background: transparent; border-color: var(--border2); color: var(--text2); }
+  .btn-ghost:hover { background: var(--bg3); color: var(--text); border-color: var(--border2); }
+  .btn-danger { background: transparent; border-color: rgba(239,68,68,0.4); color: var(--red); }
+  .btn-danger:hover { background: rgba(239,68,68,0.1); }
+  .btn-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+
+  /* ─── ADDR INPUT ─── */
+  .addr-input-row { display: flex; gap: 8px; margin-bottom: 14px; }
+  .addr-input {
+    flex: 1; padding: 9px 12px; background: var(--bg3); border: 1px solid var(--border2);
+    border-radius: 7px; color: var(--text); font-family: var(--mono); font-size: 13px;
+    outline: none; transition: border-color 0.2s;
+  }
+  .addr-input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(79,110,247,0.15); }
+  .addr-input::placeholder { color: var(--text3); }
+
+  /* ─── PERF BAR ─── */
+  .perf-row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  .perf-label { font-size: 11px; color: var(--text2); min-width: 90px; }
+  .perf-bar-wrap { flex: 1; height: 8px; background: var(--border); border-radius: 4px; overflow: hidden; }
+  .perf-bar { height: 100%; border-radius: 4px; transition: width 0.5s ease; }
+  .perf-val { font-size: 11px; min-width: 48px; text-align: right; }
+  .bar-hit   { background: linear-gradient(90deg, var(--green), #34d399); }
+  .bar-miss  { background: linear-gradient(90deg, var(--red), #f87171); }
+  .bar-lat   { background: linear-gradient(90deg, var(--accent), var(--teal)); }
+  .bar-bw    { background: linear-gradient(90deg, var(--amber), var(--coral)); }
+
+  /* ─── ANIMATION ─── */
+  .access-ping {
+    position: fixed; pointer-events: none; z-index: 100;
+    width: 20px; height: 20px; border-radius: 50%;
+    animation: ping 0.6s ease-out forwards;
+  }
+  @keyframes ping {
+    0%  { transform: scale(0); opacity: 0.9; }
+    100%{ transform: scale(4); opacity: 0; }
+  }
+
+  /* ─── RESPONSIVE ─── */
+  @media (max-width: 900px) {
+    .grid-main { grid-template-columns: 1fr; }
+    .metrics-grid { grid-template-columns: repeat(2, 1fr); }
+  }
+
+  /* ─── FORMULA BOX ─── */
+  .formula-box {
+    background: var(--bg3); border: 1px solid var(--border2);
+    border-radius: 8px; padding: 12px 14px; font-family: var(--mono);
+    font-size: 11px; line-height: 1.7; color: var(--text2); margin-bottom: 12px;
+  }
+  .formula-box .fn-key { color: var(--accent); }
+  .formula-box .fn-val { color: var(--green); }
+  .formula-box .fn-op  { color: var(--text3); }
+
+  /* ─── SECTION TITLE ─── */
+  .sect-title {
+    font-family: var(--display); font-size: 10px; font-weight: 700;
+    color: var(--text3); text-transform: uppercase; letter-spacing: 0.12em;
+    margin-bottom: 10px;
+  }
+
+  /* ─── SCROLLBAR ─── */
+  ::-webkit-scrollbar { width: 5px; height: 5px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--border2); border-radius: 3px; }
+
+  .tag-bits { display: flex; gap: 2px; flex-wrap: wrap; margin-top: 6px; }
+  .tag-bit-cell {
+    width: 14px; height: 14px; display: flex; align-items: center; justify-content: center;
+    background: var(--bg3); border: 1px solid var(--border2); border-radius: 2px;
+    font-size: 8px; color: var(--text3); font-family: var(--mono); transition: all 0.3s;
+  }
+  .tag-bit-cell.b1 { background: rgba(79,110,247,0.2); border-color: rgba(79,110,247,0.4); color: var(--accent); }
+  .tag-bit-cell.b0 { background: var(--bg3); }
+
+  .status-led {
+    width: 8px; height: 8px; border-radius: 50%; display: inline-block;
+    animation: ledPulse 2s ease-in-out infinite;
+  }
+  .led-green { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .led-red   { background: var(--red);   box-shadow: 0 0 8px var(--red); }
+  .led-amber { background: var(--amber); box-shadow: 0 0 8px var(--amber); }
+  @keyframes ledPulse { 0%,100%{opacity:1} 50%{opacity:0.6} }
+
+  .eviction-badge {
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 9px; padding: 2px 8px; border-radius: 4px;
+    text-transform: uppercase; letter-spacing: 0.08em;
+  }
+  .badge-lru  { background: rgba(245,158,11,0.15); color: var(--amber); border: 1px solid rgba(245,158,11,0.3); }
+  .badge-fifo { background: rgba(14,165,233,0.15);  color: var(--teal);  border: 1px solid rgba(14,165,233,0.3); }
+  .badge-rand { background: rgba(124,58,237,0.15); color: #a78bfa; border: 1px solid rgba(124,58,237,0.3); }
+</style>
+</head>
+<body>
+<div class="wrapper">
+
+  <!-- HEADER -->
+  <header>
+    <div>
+      <div class="header-badge" style="margin-bottom:8px">Memory Architecture</div>
+      <h1>Cache <span>Memory Mapping</span> &amp; Performance</h1>
+    </div>
+    <div class="header-sub">
+      <span class="status-led led-green" id="sim-led"></span>
+      &nbsp;Simulation Active &nbsp;|&nbsp; <span id="clock-disp">0 cycles</span>
+    </div>
+  </header>
+
+  <!-- TOP METRICS -->
+  <div class="metrics-grid" style="margin-bottom:18px">
+    <div class="metric-card" id="mc-hr">
+      <div class="metric-val green" id="m-hit-rate">0.0%</div>
+      <div class="metric-lbl">Hit Rate</div>
+    </div>
+    <div class="metric-card" id="mc-miss">
+      <div class="metric-val red" id="m-miss-rate">0.0%</div>
+      <div class="metric-lbl">Miss Rate</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-val teal" id="m-amat">—</div>
+      <div class="metric-lbl">AMAT (cycles)</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-val amber" id="m-accesses">0</div>
+      <div class="metric-lbl">Total Accesses</div>
+    </div>
+  </div>
+
+  <!-- MAIN GRID -->
+  <div class="grid-main">
+
+    <!-- ─── LEFT: CONTROLS ─── -->
+    <div style="display:grid;gap:18px">
+
+      <!-- Cache Config -->
+      <div class="panel">
+        <div class="panel-head">
+          <span class="dot dot-accent"></span>
+          <span class="panel-title">Cache Configuration</span>
+        </div>
+        <div class="panel-body">
+
+          <div class="ctrl-group">
+            <div class="ctrl-label">Mapping Type</div>
+            <div class="seg-btns">
+              <button class="seg-btn active" onclick="setMapping('direct', this)">Direct</button>
+              <button class="seg-btn" onclick="setMapping('2way', this)">2-Way SA</button>
+              <button class="seg-btn" onclick="setMapping('4way', this)">4-Way SA</button>
+              <button class="seg-btn" onclick="setMapping('fully', this)">Fully Assoc</button>
+            </div>
+          </div>
+
+          <div class="ctrl-group">
+            <div class="ctrl-label">Cache Size <span class="ctrl-val" id="lbl-csize">16 lines</span></div>
+            <input type="range" id="sl-sets" min="2" max="6" value="4" oninput="updateSlider()"/>
+          </div>
+
+          <div class="ctrl-group">
+            <div class="ctrl-label">Block Size <span class="ctrl-val" id="lbl-bsize">16 bytes</span></div>
+            <input type="range" id="sl-block" min="2" max="6" value="4" oninput="updateSlider()"/>
+          </div>
+
+          <div class="ctrl-group">
+            <div class="ctrl-label">Eviction Policy</div>
+            <div class="seg-btns">
+              <button class="seg-btn active" id="ep-lru"  onclick="setPolicy('LRU')">LRU</button>
+              <button class="seg-btn" id="ep-fifo" onclick="setPolicy('FIFO')">FIFO</button>
+              <button class="seg-btn" id="ep-rand" onclick="setPolicy('RAND')">Random</button>
+            </div>
+          </div>
+
+          <div class="ctrl-group">
+            <div class="ctrl-label">Write Policy</div>
+            <div class="seg-btns">
+              <button class="seg-btn active" id="wp-wb" onclick="setWrite('WB')">Write-Back</button>
+              <button class="seg-btn" id="wp-wt"        onclick="setWrite('WT')">Write-Through</button>
+            </div>
+          </div>
+
+          <!-- Formula Box -->
+          <div class="formula-box">
+            <div><span class="fn-key">offset_bits</span> <span class="fn-op">= log₂(</span><span class="fn-val" id="f-block">16</span><span class="fn-op">) = </span><span class="fn-val" id="f-obits">4</span></div>
+            <div><span class="fn-key">index_bits</span> <span class="fn-op">= log₂(</span><span class="fn-val" id="f-sets">16</span><span class="fn-op">) = </span><span class="fn-val" id="f-ibits">4</span></div>
+            <div><span class="fn-key">tag_bits</span> <span class="fn-op">= 32 - </span><span class="fn-val" id="f-obits2">4</span><span class="fn-op"> - </span><span class="fn-val" id="f-ibits2">4</span><span class="fn-op"> = </span><span class="fn-val" id="f-tbits">24</span></div>
+            <div style="margin-top:4px;border-top:1px solid var(--border2);padding-top:4px"><span class="fn-key">AMAT</span> <span class="fn-op">= Hit_T + Miss_Rate × Miss_Penalty</span></div>
+          </div>
+
+          <div class="btn-row">
+            <button class="btn btn-primary" onclick="runAuto()">▶ Auto Simulate</button>
+            <button class="btn btn-ghost" onclick="stopAuto()" id="btn-stop" disabled>■ Stop</button>
+            <button class="btn btn-danger" onclick="resetCache()">↺ Reset</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Manual Access -->
+      <div class="panel">
+        <div class="panel-head">
+          <span class="dot dot-teal"></span>
+          <span class="panel-title">Manual Address Access</span>
+        </div>
+        <div class="panel-body">
+          <div class="addr-input-row">
+            <input class="addr-input" type="text" id="addr-input" placeholder="0x1A3F or decimal..." maxlength="12"/>
+            <button class="btn btn-primary" onclick="manualAccess()">Access</button>
+          </div>
+          <div class="seg-btns" style="margin-bottom:12px">
+            <button class="seg-btn active" id="acc-read"  onclick="setAccType('R')">Read</button>
+            <button class="seg-btn" id="acc-write" onclick="setAccType('W')">Write</button>
+          </div>
+
+          <!-- Address breakdown -->
+          <div class="addr-hex" id="addr-hex-row" style="display:none">
+            <label>ADDR</label>
+            <span class="hex-val" id="cur-addr-hex">0x00000000</span>
+            <span class="result-badge badge-miss" id="cur-result-badge">—</span>
+          </div>
+          <div class="addr-box" id="addr-breakdown" style="display:none">
+            <div class="addr-field tag-f" style="--w:3">
+              <div class="af-label">Tag</div>
+              <div class="af-val" id="br-tag">—</div>
+              <div class="af-bits" id="br-tbits">— bits</div>
+            </div>
+            <div class="addr-field index-f" style="--w:2">
+              <div class="af-label">Index</div>
+              <div class="af-val" id="br-idx">—</div>
+              <div class="af-bits" id="br-ibits">— bits</div>
+            </div>
+            <div class="addr-field offset-f" style="--w:2">
+              <div class="af-label">Offset</div>
+              <div class="af-val" id="br-off">—</div>
+              <div class="af-bits" id="br-obits">— bits</div>
+            </div>
+          </div>
+
+          <div class="sect-title">Binary Representation</div>
+          <div class="tag-bits" id="bit-display"></div>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- ─── RIGHT ─── -->
+    <div class="grid-right">
+
+      <!-- Performance Bars -->
+      <div class="panel">
+        <div class="panel-head">
+          <span class="dot dot-green"></span>
+          <span class="panel-title">Performance Analysis</span>
+          <span style="margin-left:auto;font-size:10px;color:var(--text3)" id="policy-badge-disp"></span>
+        </div>
+        <div class="panel-body">
+          <div class="perf-row">
+            <span class="perf-label">Hit Rate</span>
+            <div class="perf-bar-wrap"><div class="perf-bar bar-hit" id="bar-hit" style="width:0%"></div></div>
+            <span class="perf-val green" id="pv-hit">0%</span>
+          </div>
+          <div class="perf-row">
+            <span class="perf-label">Miss Rate</span>
+            <div class="perf-bar-wrap"><div class="perf-bar bar-miss" id="bar-miss" style="width:0%"></div></div>
+            <span class="perf-val red" id="pv-miss">0%</span>
+          </div>
+          <div class="perf-row">
+            <span class="perf-label">AMAT (ns)</span>
+            <div class="perf-bar-wrap"><div class="perf-bar bar-lat" id="bar-amat" style="width:20%"></div></div>
+            <span class="perf-val teal" id="pv-amat">1.0ns</span>
+          </div>
+          <div class="perf-row">
+            <span class="perf-label">Bandwidth</span>
+            <div class="perf-bar-wrap"><div class="perf-bar bar-bw" id="bar-bw" style="width:30%"></div></div>
+            <span class="perf-val amber" id="pv-bw">—</span>
+          </div>
+
+          <!-- Hit/Miss Chart -->
+          <div style="margin-top:16px">
+            <div class="sect-title">Access History (last 50)</div>
+            <div class="chart-wrap">
+              <canvas id="hist-chart" height="140"></canvas>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Cache Content -->
+      <div class="panel">
+        <div class="panel-head">
+          <span class="dot dot-amber"></span>
+          <span class="panel-title">Cache Contents</span>
+          <span style="margin-left:auto;font-size:10px;color:var(--text3)" id="utilization-disp">0% utilized</span>
+        </div>
+        <div class="panel-body">
+          <div class="cache-grid-scroll">
+            <table class="cache-table" id="cache-table">
+              <thead>
+                <tr>
+                  <th>Set</th><th>Way</th><th>V</th><th>D</th>
+                  <th>Tag</th><th>Data (preview)</th><th>LRU/Age</th>
+                </tr>
+              </thead>
+              <tbody id="cache-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Access Log & Minimap row -->
+      <div style="display:grid;grid-template-columns:1fr 220px;gap:18px">
+
+        <!-- Access Log -->
+        <div class="panel">
+          <div class="panel-head">
+            <span class="dot dot-teal"></span>
+            <span class="panel-title">Access Log</span>
+            <button class="btn btn-ghost" style="margin-left:auto;padding:4px 10px;font-size:10px" onclick="clearLog()">Clear</button>
+          </div>
+          <div class="panel-body" style="padding:10px 16px">
+            <div class="log-header">
+              <span style="min-width:28px">#</span>
+              <span style="min-width:80px">Address</span>
+              <span style="min-width:60px">Tag</span>
+              <span style="min-width:40px">Set</span>
+              <span>Result</span>
+            </div>
+            <div class="log-container" id="access-log"></div>
+          </div>
+        </div>
+
+        <!-- Cache Minimap -->
+        <div class="panel">
+          <div class="panel-head">
+            <span class="dot dot-red"></span>
+            <span class="panel-title">Cache Map</span>
+          </div>
+          <div class="panel-body">
+            <div class="sect-title" style="margin-bottom:8px">Set Utilization</div>
+            <div class="minimap" id="minimap"></div>
+            <div style="margin-top:12px;display:flex;flex-direction:column;gap:5px">
+              <div style="display:flex;align-items:center;gap:6px;font-size:9px;color:var(--text3)">
+                <div style="width:10px;height:10px;border-radius:2px;background:rgba(79,110,247,0.25);border:1px solid rgba(79,110,247,0.4)"></div> Valid
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;font-size:9px;color:var(--text3)">
+                <div style="width:10px;height:10px;border-radius:2px;background:rgba(245,158,11,0.25);border:1px solid rgba(245,158,11,0.4)"></div> Dirty
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;font-size:9px;color:var(--text3)">
+                <div style="width:10px;height:10px;border-radius:2px;background:rgba(16,185,129,0.4);border:1px solid rgba(16,185,129,0.6)"></div> Recent hit
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;font-size:9px;color:var(--text3)">
+                <div style="width:10px;height:10px;border-radius:2px;background:var(--bg3);border:1px solid var(--border)"></div> Empty
+              </div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+// ════════════════════════════════════════════════
+//  CACHE SIMULATION ENGINE
+// ════════════════════════════════════════════════
+
+const HIT_TIME = 1;   // cycles
+const MISS_PENALTY = 100; // cycles
+
+let config = {
+  mapping: 'direct',
+  sets: 16,
+  blockSize: 16,
+  associativity: 1,
+  policy: 'LRU',
+  write: 'WB',
+  addrBits: 32
+};
+
+let stats = { hits: 0, misses: 0, reads: 0, writes: 0, cycles: 0 };
+let accessLog = [];
+let accessHistory = [];
+let cache = [];
+let autoInterval = null;
+let accessCount = 0;
+let recentCells = new Set();
+let clockTick = 0;
+
+// Workload patterns
+const workloadAddrs = [
+  // Spatial locality cluster
+  0x1000, 0x1004, 0x1008, 0x100C, 0x1010, 0x1014,
+  // Temporal (repeated)
+  0x2000, 0x2000, 0x2004, 0x2000,
+  // Strided
+  0x3000, 0x3040, 0x3080, 0x30C0, 0x3100,
+  // Random-ish
+  0xABCD, 0x5678, 0xFF00, 0x0A0B, 0x1234,
+  // Another cluster
+  0x4000, 0x4002, 0x4004, 0x4006, 0x4008,
+  0x2000, 0xABCD, 0x4000
+];
+
+function initCache() {
+  const { sets, associativity } = config;
+  cache = [];
+  for (let s = 0; s < sets; s++) {
+    cache[s] = [];
+    for (let w = 0; w < associativity; w++) {
+      cache[s][w] = { valid: false, dirty: false, tag: null, data: null, age: 0, lru: w };
+    }
+  }
+}
+
+function getFieldBits() {
+  const offsetBits = Math.log2(config.blockSize);
+  const indexBits  = config.mapping === 'fully' ? 0 : Math.log2(config.sets);
+  const tagBits    = config.addrBits - offsetBits - indexBits;
+  return { offsetBits, indexBits, tagBits };
+}
+
+function decompose(addr) {
+  const { offsetBits, indexBits, tagBits } = getFieldBits();
+  const offset = addr & ((1 << offsetBits) - 1);
+  const index  = config.mapping === 'fully' ? 0 : (addr >> offsetBits) & ((1 << indexBits) - 1);
+  const tag    = addr >> (offsetBits + indexBits);
+  return { offset, index, tag, offsetBits, indexBits, tagBits };
+}
+
+function accessCache(addr, isWrite) {
+  const { offset, index, tag, offsetBits, indexBits, tagBits } = decompose(addr);
+  const set = cache[index] || cache[0];
+  clockTick += HIT_TIME;
+
+  // Check for hit
+  for (let w = 0; w < config.associativity; w++) {
+    const line = set[w];
+    if (line.valid && line.tag === tag) {
+      // HIT
+      stats.hits++;
+      if (isWrite) { stats.writes++; line.dirty = config.write === 'WB'; }
+      else stats.reads++;
+      // Update LRU
+      const hitLRU = line.lru;
+      set.forEach(l => { if (l.lru < hitLRU) l.lru++; });
+      line.lru = 0;
+      line.age = 0;
+      return { hit: true, way: w, set: index, tag, addr };
+    }
+  }
+
+  // MISS
+  stats.misses++;
+  clockTick += MISS_PENALTY;
+  if (isWrite) stats.writes++; else stats.reads++;
+
+  // Find victim
+  let victim = -1;
+  // First empty
+  for (let w = 0; w < config.associativity; w++) {
+    if (!set[w].valid) { victim = w; break; }
+  }
+  // Eviction
+  if (victim === -1) {
+    if (config.policy === 'LRU') {
+      let maxLRU = -1;
+      set.forEach((l, w) => { if (l.lru > maxLRU) { maxLRU = l.lru; victim = w; } });
+    } else if (config.policy === 'FIFO') {
+      let maxAge = -1;
+      set.forEach((l, w) => { if (l.age > maxAge) { maxAge = l.age; victim = w; } });
+    } else {
+      victim = Math.floor(Math.random() * config.associativity);
+    }
+  }
+
+  // Update LRU counters
+  set.forEach(l => { if (l.valid) l.lru++; });
+  set.forEach(l => { if (l.valid) l.age++; });
+
+  set[victim] = {
+    valid: true, dirty: isWrite && config.write === 'WB',
+    tag, age: 0, lru: 0,
+    data: '0x' + (Math.floor(Math.random() * 0xFFFFFFFF)).toString(16).toUpperCase().padStart(8, '0')
+  };
+
+  return { hit: false, way: victim, set: index, tag, addr };
+}
+
+// ════════════════ UI UPDATE ════════════════
+
+function updateAll() {
+  updateMetrics();
+  updateTable();
+  updateMinimap();
+  updateBars();
+  updateChart();
+  updateFormulas();
+}
+
+function updateMetrics() {
+  const total = stats.hits + stats.misses;
+  const hr = total ? (stats.hits / total * 100) : 0;
+  const mr = total ? (stats.misses / total * 100) : 0;
+  const amat = total ? (HIT_TIME + (mr / 100) * MISS_PENALTY).toFixed(1) : '—';
+
+  document.getElementById('m-hit-rate').textContent = hr.toFixed(1) + '%';
+  document.getElementById('m-miss-rate').textContent = mr.toFixed(1) + '%';
+  document.getElementById('m-amat').textContent = amat !== '—' ? amat : '—';
+  document.getElementById('m-accesses').textContent = total;
+
+  const mc_hr = document.getElementById('mc-hr');
+  const mc_miss = document.getElementById('mc-miss');
+  mc_hr.className = 'metric-card' + (hr > 60 ? ' hit' : '');
+  mc_miss.className = 'metric-card' + (mr > 40 ? ' miss' : '');
+
+  document.getElementById('clock-disp').textContent = clockTick.toLocaleString() + ' cycles';
+}
+
+function updateTable() {
+  const tbody = document.getElementById('cache-tbody');
+  tbody.innerHTML = '';
+  let validCount = 0;
+  const totalLines = config.sets * config.associativity;
+
+  for (let s = 0; s < config.sets; s++) {
+    for (let w = 0; w < config.associativity; w++) {
+      const line = cache[s][w];
+      if (line.valid) validCount++;
+      const tr = document.createElement('tr');
+      if (line.valid) tr.className = 'valid-row';
+      const setKey = `${s}-${w}`;
+
+      tr.innerHTML = `
+        <td class="set-idx">${s}</td>
+        <td class="set-idx">${w}</td>
+        <td><span class="valid-bit ${line.valid ? 'valid-yes' : 'valid-no'}"></span></td>
+        <td><span class="${line.dirty ? 'dirty-bit' : 'clean-bit'}">${line.dirty ? '✦' : '·'}</span></td>
+        <td class="tag-val">${line.valid ? '0x' + (line.tag >>> 0).toString(16).toUpperCase().padStart(6,'0') : '—'}</td>
+        <td class="data-val">${line.valid ? (line.data || '0x????????') : '—'}</td>
+        <td class="set-idx">${line.valid ? line.lru : '—'}</td>
+      `;
+      if (recentCells.has(setKey)) tr.querySelector('td') && tr.classList.add('flash-hit');
+      tbody.appendChild(tr);
+    }
+  }
+  document.getElementById('utilization-disp').textContent =
+    Math.round(validCount / totalLines * 100) + '% utilized';
+}
+
+function updateMinimap() {
+  const mm = document.getElementById('minimap');
+  const cols = Math.min(config.associativity, 4);
+  mm.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
+  mm.innerHTML = '';
+
+  for (let s = 0; s < config.sets; s++) {
+    for (let w = 0; w < config.associativity && w < 4; w++) {
+      const line = cache[s][w];
+      const key = `${s}-${w}`;
+      const div = document.createElement('div');
+      div.className = 'mmap-cell';
+      if (recentCells.has(key)) div.classList.add('recent');
+      else if (line.dirty) div.classList.add('dirty');
+      else if (line.valid) div.classList.add('valid');
+      div.title = `Set ${s}, Way ${w}: ${line.valid ? 'Valid' : 'Empty'}`;
+      mm.appendChild(div);
+    }
+  }
+}
+
+function updateBars() {
+  const total = stats.hits + stats.misses;
+  const hr = total ? (stats.hits / total * 100) : 0;
+  const mr = 100 - hr;
+  const amat = HIT_TIME + (mr / 100) * MISS_PENALTY;
+  const bw = total ? (total * config.blockSize / 1024).toFixed(1) : '0';
+
+  document.getElementById('bar-hit').style.width  = hr + '%';
+  document.getElementById('bar-miss').style.width = mr + '%';
+  document.getElementById('bar-amat').style.width = Math.min(100, amat / MISS_PENALTY * 100) + '%';
+  document.getElementById('bar-bw').style.width   = Math.min(100, parseFloat(bw) / 10 * 100) + '%';
+
+  document.getElementById('pv-hit').textContent  = hr.toFixed(1) + '%';
+  document.getElementById('pv-miss').textContent = mr.toFixed(1) + '%';
+  document.getElementById('pv-amat').textContent = amat.toFixed(1) + 'ns';
+  document.getElementById('pv-bw').textContent   = bw + ' KB';
+
+  const pb = document.getElementById('policy-badge-disp');
+  const ep = config.policy, wp = config.write;
+  const epClass = ep === 'LRU' ? 'badge-lru' : ep === 'FIFO' ? 'badge-fifo' : 'badge-rand';
+  pb.innerHTML = `<span class="eviction-badge ${epClass}">${ep}</span>&nbsp;<span style="color:var(--text3);font-size:9px">${wp}</span>`;
+}
+
+function updateFormulas() {
+  const { offsetBits, indexBits, tagBits } = getFieldBits();
+  document.getElementById('f-block').textContent   = config.blockSize;
+  document.getElementById('f-sets').textContent    = config.mapping === 'fully' ? '1' : config.sets;
+  document.getElementById('f-obits').textContent   = offsetBits;
+  document.getElementById('f-ibits').textContent   = indexBits;
+  document.getElementById('f-obits2').textContent  = offsetBits;
+  document.getElementById('f-ibits2').textContent  = indexBits;
+  document.getElementById('f-tbits').textContent   = tagBits;
+}
+
+// ════════════════ CHART ════════════════
+let chartData = [];
+let chartCtx;
+
+function initChart() {
+  const canvas = document.getElementById('hist-chart');
+  chartCtx = canvas.getContext('2d');
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.parentElement.getBoundingClientRect();
+  const w = rect.width || 400;
+  canvas.width = w * dpr;
+  canvas.height = 140 * dpr;
+  canvas.style.width = w + 'px';
+  canvas.style.height = '140px';
+  chartCtx.scale(dpr, dpr);
+}
+
+function updateChart() {
+  if (!chartCtx) return;
+  const canvas = document.getElementById('hist-chart');
+  const w = canvas.offsetWidth, h = 140;
+  chartCtx.clearRect(0, 0, w, h);
+
+  if (chartData.length < 2) return;
+
+  const data = chartData.slice(-50);
+  const barW = w / data.length;
+
+  // Running avg line
+  let runHits = 0;
+  const points = data.map((d, i) => {
+    if (d) runHits++;
+    return { x: i * barW + barW/2, y: h - (runHits / (i+1)) * (h - 20) - 10 };
+  });
+
+  // Bars
+  data.forEach((hit, i) => {
+    chartCtx.fillStyle = hit ? 'rgba(16,185,129,0.3)' : 'rgba(239,68,68,0.25)';
+    chartCtx.fillRect(i * barW + 1, hit ? 10 : h/2, barW - 2, hit ? h - 20 : h/2 - 10);
+  });
+
+  // Divider
+  chartCtx.strokeStyle = 'rgba(255,255,255,0.06)';
+  chartCtx.lineWidth = 1;
+  chartCtx.beginPath(); chartCtx.moveTo(0, h/2); chartCtx.lineTo(w, h/2); chartCtx.stroke();
+
+  // Avg line
+  chartCtx.strokeStyle = '#4f6ef7';
+  chartCtx.lineWidth = 1.5;
+  chartCtx.lineJoin = 'round';
+  chartCtx.beginPath();
+  points.forEach((p, i) => i === 0 ? chartCtx.moveTo(p.x, p.y) : chartCtx.lineTo(p.x, p.y));
+  chartCtx.stroke();
+
+  // Labels
+  chartCtx.fillStyle = 'rgba(139,144,168,0.7)';
+  chartCtx.font = '9px JetBrains Mono, monospace';
+  chartCtx.fillText('HIT ▲', 4, 18);
+  chartCtx.fillText('MISS ▼', 4, h - 8);
+}
+
+// ════════════════ ACCESS DISPLAY ════════════════
+
+function showAccess(result, isWrite) {
+  const { hit, set, tag, addr } = result;
+  const { offsetBits, indexBits, tagBits } = getFieldBits();
+  const hexAddr = '0x' + (addr >>> 0).toString(16).toUpperCase().padStart(8, '0');
+  const tagHex  = '0x' + (tag >>> 0).toString(16).toUpperCase().padStart(Math.ceil(tagBits/4), '0');
+  const idxHex  = '0x' + (set).toString(16).toUpperCase().padStart(Math.ceil(indexBits/4)||1, '0');
+  const offHex  = '0x' + ((addr & ((1 << offsetBits)-1)) >>> 0).toString(16).toUpperCase();
+
+  // Address hex row
+  const hexRow = document.getElementById('addr-hex-row');
+  hexRow.style.display = 'flex';
+  document.getElementById('cur-addr-hex').textContent = hexAddr;
+  const badge = document.getElementById('cur-result-badge');
+  badge.textContent = hit ? 'HIT' : 'MISS';
+  badge.className = 'result-badge ' + (hit ? 'badge-hit' : 'badge-miss');
+
+  // Breakdown
+  const bd = document.getElementById('addr-breakdown');
+  bd.style.display = 'flex';
+  document.getElementById('br-tag').textContent  = tagHex;
+  document.getElementById('br-idx').textContent  = idxHex;
+  document.getElementById('br-off').textContent  = offHex;
+  document.getElementById('br-tbits').textContent = tagBits + ' bits';
+  document.getElementById('br-ibits').textContent = indexBits + ' bits';
+  document.getElementById('br-obits').textContent = offsetBits + ' bits';
+
+  // Bit display
+  const bitDisp = document.getElementById('bit-display');
+  bitDisp.innerHTML = '';
+  const addrStr = (addr >>> 0).toString(2).padStart(32, '0').slice(-32);
+  addrStr.split('').forEach((bit, i) => {
+    const cell = document.createElement('div');
+    cell.className = 'tag-bit-cell ' + (bit === '1' ? 'b1' : 'b0');
+    cell.textContent = bit;
+    bitDisp.appendChild(cell);
+  });
+
+  // Log entry
+  accessCount++;
+  const logEl = document.getElementById('access-log');
+  const row = document.createElement('div');
+  row.className = 'log-row';
+  row.innerHTML = `
+    <span class="lr-idx">${accessCount}</span>
+    <span class="lr-addr">${hexAddr}</span>
+    <span class="lr-tag">${tagHex}</span>
+    <span class="lr-set">S${set}</span>
+    <span class="lr-res ${hit ? 'lr-hit' : 'lr-miss'}">${hit ? '✓ HIT' : '✗ MISS'}</span>
+    <span style="margin-left:auto;font-size:9px;color:var(--text3)">${isWrite ? 'W' : 'R'}</span>
+  `;
+  logEl.insertBefore(row, logEl.firstChild);
+
+  // Mark recent
+  const key = `${set}-${result.way}`;
+  recentCells.add(key);
+  setTimeout(() => recentCells.delete(key), 600);
+
+  // Flash table row
+  const rows = document.getElementById('cache-tbody').rows;
+  const rowIdx = set * config.associativity + result.way;
+  if (rows[rowIdx]) {
+    rows[rowIdx].classList.remove('flash-hit', 'flash-miss');
+    void rows[rowIdx].offsetWidth;
+    rows[rowIdx].classList.add(hit ? 'flash-hit' : 'flash-miss');
+  }
+
+  chartData.push(hit ? 1 : 0);
+}
+
+// ════════════════ CONFIG SETTERS ════════════════
+
+function setMapping(m, btn) {
+  config.mapping = m;
+  const slVal = Math.pow(2, parseInt(document.getElementById('sl-sets').value));
+  if (m === 'fully') {
+    // Fully associative: single set, all lines are ways
+    config.sets = 1;
+    config.associativity = slVal; // use slider value as total cache lines
+  } else {
+    config.sets = slVal;
+    config.associativity = m === 'direct' ? 1 : m === '2way' ? 2 : 4;
+  }
+  if (btn) {
+    btn.parentElement.querySelectorAll('.seg-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+  }
+  resetCache(); updateSlider();
+}
+
+function setPolicy(p) {
+  config.policy = p;
+  ['lru','fifo','rand'].forEach(x => document.getElementById('ep-'+x).classList.remove('active'));
+  document.getElementById('ep-'+p.toLowerCase()).classList.add('active');
+  updateBars();
+}
+
+function setWrite(w) {
+  config.write = w;
+  ['wb','wt'].forEach(x => document.getElementById('wp-'+x).classList.remove('active'));
+  document.getElementById('wp-'+w.toLowerCase()).classList.add('active');
+}
+
+function setAccType(t) {
+  document.getElementById('acc-read').classList.toggle('active', t === 'R');
+  document.getElementById('acc-write').classList.toggle('active', t === 'W');
+}
+
+function updateSlider() {
+  const setsSlider = document.getElementById('sl-sets');
+  const blockSlider = document.getElementById('sl-block');
+  const setsVal  = Math.pow(2, parseInt(setsSlider.value));
+  const blockVal = Math.pow(2, parseInt(blockSlider.value));
+  config.blockSize = blockVal;
+  if (config.mapping === 'fully') {
+    config.sets = 1;
+    config.associativity = setsVal;
+  } else {
+    config.sets = setsVal;
+    config.associativity = config.mapping === 'direct' ? 1 : config.mapping === '2way' ? 2 : 4;
+  }
+  document.getElementById('lbl-csize').textContent = (config.sets * config.associativity) + ' lines';
+  document.getElementById('lbl-bsize').textContent = blockVal + ' bytes';
+  resetCache();
+}
+
+function resetCache() {
+  stopAuto();
+  initCache();
+  stats = { hits: 0, misses: 0, reads: 0, writes: 0, cycles: 0 };
+  clockTick = 0;
+  accessLog = []; accessHistory = []; chartData = [];
+  accessCount = 0; autoIdx = 0; recentCells.clear();
+  document.getElementById('access-log').innerHTML = '';
+  document.getElementById('addr-hex-row').style.display = 'none';
+  document.getElementById('addr-breakdown').style.display = 'none';
+  document.getElementById('bit-display').innerHTML = '';
+  updateAll();
+}
+
+function clearLog() {
+  document.getElementById('access-log').innerHTML = '';
+  accessCount = 0;
+}
+
+function manualAccess() {
+  const inp = document.getElementById('addr-input').value.trim();
+  if (!inp) return;
+  let addr = (inp.startsWith('0x') || inp.startsWith('0X'))
+    ? parseInt(inp, 16) : parseInt(inp, 10);
+  if (isNaN(addr) || addr < 0) { alert('Invalid address. Use hex (0x1A3F) or decimal.'); return; }
+  addr = addr >>> 0; // ensure 32-bit unsigned
+  const isWrite = document.getElementById('acc-write').classList.contains('active');
+  const result = accessCache(addr, isWrite);
+  showAccess(result, isWrite);
+  updateAll();
+}
+
+let autoIdx = 0;
+function runAuto() {
+  if (autoInterval) return;
+  document.getElementById('btn-stop').disabled = false;
+  document.getElementById('sim-led').className = 'status-led led-amber';
+  autoInterval = setInterval(() => {
+    const addr = workloadAddrs[autoIdx % workloadAddrs.length];
+    const isWrite = autoIdx % 5 === 0;
+    const result = accessCache(addr, isWrite);
+    showAccess(result, isWrite);
+    updateAll();
+    autoIdx++;
+    if (autoIdx >= workloadAddrs.length * 3) stopAuto();
+  }, 200);
+}
+
+function stopAuto() {
+  clearInterval(autoInterval);
+  autoInterval = null;
+  document.getElementById('btn-stop').disabled = true;
+  document.getElementById('sim-led').className = 'status-led led-green';
+}
+
+// Keyboard shortcut
+document.getElementById('addr-input').addEventListener('keydown', e => {
+  if (e.key === 'Enter') manualAccess();
+});
+
+// ════════════════ INIT ════════════════
+window.addEventListener('load', () => {
+  updateSlider();
+  initChart();
+  updateAll();
+
+  // Mapping buttons initialized via onclick handlers
+
+  window.addEventListener('resize', () => {
+    const canvas = document.getElementById('hist-chart');
+    canvas.width = canvas.offsetWidth * window.devicePixelRatio;
+    initChart();
+    updateChart();
+  });
+});
+</script>
+</body>
+</html>
